@@ -1,1 +1,1 @@
-{"rewrites":[{"source":"/(.*)","destination":"/app.py"}]}
+{"functions":{"api/index.py":{"includeFiles":"static/**"}},"rewrites":[{"source":"/","destination":"/static/index.html"},{"source":"/api/(.*)","destination":"/api/index.py"}]}
