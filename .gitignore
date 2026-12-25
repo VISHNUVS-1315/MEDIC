@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+.env
+mobile/.dart_tool/
+mobile/build/
