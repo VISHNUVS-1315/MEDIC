@@ -14,7 +14,7 @@ class Row(dict):
  def __getitem__(self, key):
   return list(self.values())[key] if isinstance(key, int) else super().__getitem__(key)
 def row_factory(cursor):
- names=[d.name for d in cursor.description]
+ names=[d.name for d in (cursor.description or ())]
  return lambda values: Row(zip(names, values))
 class Connection:
  def __init__(self, raw): self.raw=raw
@@ -29,7 +29,11 @@ class Connection:
 @contextmanager
 def db():
  if not DB: raise RuntimeError('DATABASE_URL must be configured')
- with psycopg.connect(DB, row_factory=row_factory, prepare_threshold=None) as raw:
+ from urllib.parse import urlsplit
+ parsed=urlsplit(DB)
+ import socket
+ address=socket.getaddrinfo(parsed.hostname, parsed.port or 6543, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+ with psycopg.connect(DB, hostaddr=address, row_factory=row_factory, prepare_threshold=None, connect_timeout=10) as raw:
   yield Connection(raw)
 def pw(s):
  salt=secrets.token_hex(16); return salt+':'+hashlib.scrypt(s.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex()
@@ -76,7 +80,11 @@ class Decision(BaseModel):
 def home(): return FileResponse(ROOT/'static/index.html')
 @app.get('/api/status')
 def status():
- init()
+ try: init()
+ except Exception as e:
+  msg=str(e).lower()
+  print('SAFE_ERROR',type(e).__name__, 'auth', 'password authentication failed' in msg, 'tenant', 'tenant or user not found' in msg, 'dns', 'resource busy' in msg, 'timeout', 'timeout' in msg or 'timed out' in msg, 'ssl', 'ssl' in msg, 'sqlstate',getattr(e,'sqlstate',None),flush=True)
+  raise HTTPException(503,'Database unavailable')
  with db() as c: return {'setup_required':not bool(c.execute("SELECT 1 FROM settings WHERE key='admin_hash'").fetchone())}
 @app.post('/api/login')
 def login(data:Login, response: __import__('fastapi').Response):
