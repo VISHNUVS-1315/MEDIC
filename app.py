@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pathlib import Path
+from locations import STATES, district_code, next_number
 
 ROOT=Path(__file__).resolve().parent
 DB=os.environ.get('DATABASE_URL')
@@ -68,6 +69,8 @@ class Login(BaseModel):
  role:str; identifier:str=''; password:str
 class Hospital(BaseModel):
  code:str; name:str; location:str; password:str
+class AutoHospital(BaseModel):
+ name:str; state:str; district:str
 class Patient(BaseModel):
  name:str; phone:str; password:str
 class Record(BaseModel):
@@ -117,6 +120,32 @@ def add_hospital(data:Hospital,request:Request):
   with db() as c: c.execute('INSERT INTO hospitals(code,name,location,password) VALUES(?,?,?,?)',(code,data.name.strip(),data.location.strip(),pw(data.password))); audit(c,'admin','Added hospital '+code)
  except psycopg.IntegrityError: raise HTTPException(409,'Hospital code already exists')
  return {'ok':True}
+@app.get('/api/admin/hospital-locations')
+def hospital_locations(request:Request):
+ auth(request,['admin'])
+ return {'country':'India','states':STATES}
+@app.post('/api/admin/hospitals/auto')
+def auto_hospital(data:AutoHospital,request:Request):
+ auth(request,['admin'])
+ name=' '.join(data.name.split()); state=data.state.strip(); district=' '.join(data.district.split())
+ if len(name)<2 or len(name)>150 or state not in STATES: raise HTTPException(400,'Enter a hospital name and select a valid state')
+ try: region=district_code(STATES[state],district)
+ except ValueError as exc: raise HTTPException(400,str(exc))
+ prefix='IN-'+STATES[state]+'-'+region
+ password=secrets.token_urlsafe(18); digest=pw(password)
+ with db() as c:
+  # Serialize allocations for this region across serverless instances.
+  c.execute('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',(prefix,))
+  codes=[row['code'] for row in c.execute('SELECT code FROM hospitals WHERE code LIKE ?', (prefix+'-%',))]
+  n=next_number(prefix,codes)
+  while n <= 999999999:
+   code=prefix+'-'+str(n).zfill(3)
+   created=c.execute('INSERT INTO hospitals(code,name,location,password) VALUES(?,?,?,?) ON CONFLICT (code) DO NOTHING RETURNING id',(code,name,district+', '+state,digest)).fetchone()
+   if created: break
+   n+=1
+  else: raise HTTPException(409,'No hospital code available for this district')
+  audit(c,'admin','Added hospital '+code)
+ return {'code':code,'initial_password':password,'verification':'not_verified'}
 @app.post('/api/admin/hospitals/{hid}/toggle')
 def toggle(hid:int,request:Request):
  auth(request,['admin'])
