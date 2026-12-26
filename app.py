@@ -140,7 +140,7 @@ def auto_hospital(data:AutoHospital,request:Request):
   n=next_number(prefix,codes)
   while n <= 999999999:
    code=prefix+'-'+str(n).zfill(3)
-   created=c.execute('INSERT INTO hospitals(code,name,location,password) VALUES(?,?,?,?) ON CONFLICT (code) DO NOTHING RETURNING id',(code,name,district+', '+state,digest)).fetchone()
+   created=c.execute('INSERT INTO hospitals(code,name,location,password,active) VALUES(?,?,?,?,0) ON CONFLICT (code) DO NOTHING RETURNING id',(code,name,district+', '+state,digest)).fetchone()
    if created: break
    n+=1
   else: raise HTTPException(409,'No hospital code available for this district')
