@@ -57,7 +57,14 @@ def auth(req,roles):
  token=req.cookies.get('medkey','') or req.headers.get('Authorization','').removeprefix('Bearer ')
  with db() as c:
   s=c.execute('SELECT * FROM sessions WHERE token=? AND expires>?',(hashlib.sha256(token.encode()).hexdigest(),int(time.time()))).fetchone()
-  if not s or s['role'] not in roles: raise HTTPException(401,'Please sign in with an authorized account')
+  if not s: raise HTTPException(401,'Please sign in with an authorized account')
+  # Only an authenticated admin can enter an explicitly selected hospital context.
+  context=req.headers.get('X-Hospital-Context','')
+  if s['role']=='admin' and 'hospital' in roles and 'admin' not in roles and context:
+   if not context.isdigit() or not c.execute('SELECT 1 FROM hospitals WHERE id=?',(int(context),)).fetchone(): raise HTTPException(404,'Hospital not found')
+   audit(c,'admin','Accessed hospital workspace '+context)
+   return {'role':'hospital','actor':int(context),'admin_context':True}
+  if s['role'] not in roles: raise HTTPException(401,'Please sign in with an authorized account')
   if s['role']=='hospital' and not c.execute('SELECT 1 FROM hospitals WHERE id=? AND active=1',(s['actor'],)).fetchone(): raise HTTPException(403,'Hospital access suspended')
   return dict(s)
 def issue(role,actor,response):
@@ -70,7 +77,11 @@ class Login(BaseModel):
 class Hospital(BaseModel):
  code:str; name:str; location:str; password:str
 class AutoHospital(BaseModel):
- name:str; state:str; district:str
+ name:str; state:str; district:str; password:str=""
+class HospitalEdit(BaseModel):
+ name:str; code:str; location:str
+class HospitalPassword(BaseModel):
+ password:str
 class Patient(BaseModel):
  name:str; phone:str; password:str
 class Record(BaseModel):
@@ -132,7 +143,9 @@ def auto_hospital(data:AutoHospital,request:Request):
  try: region=district_code(STATES[state],district)
  except ValueError as exc: raise HTTPException(400,str(exc))
  prefix='IN-'+STATES[state]+'-'+region
- password=secrets.token_urlsafe(18); digest=pw(password)
+ password=data.password or secrets.token_urlsafe(18)
+ if len(password)<10: raise HTTPException(400,'Password must contain at least 10 characters')
+ digest=pw(password)
  with db() as c:
   # Serialize allocations for this region across serverless instances.
   c.execute('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',(prefix,))
@@ -146,6 +159,38 @@ def auto_hospital(data:AutoHospital,request:Request):
   else: raise HTTPException(409,'No hospital code available for this district')
   audit(c,'admin','Added hospital '+code)
  return {'code':code,'initial_password':password,'verification':'not_verified'}
+@app.get('/api/admin/hospitals/{hid}')
+def hospital_details(hid:int, request:Request):
+ auth(request,['admin'])
+ with db() as c:
+  h=c.execute('SELECT id,code,name,location,active FROM hospitals WHERE id=?',(hid,)).fetchone()
+  if not h: raise HTTPException(404,'Hospital not found')
+  count=c.execute('SELECT count(*) FROM patients WHERE hospital_id=?',(hid,)).fetchone()[0]
+  audit(c,'admin','Viewed hospital details '+str(hid))
+ return {'hospital':dict(h),'patient_count':count}
+@app.put('/api/admin/hospitals/{hid}')
+def edit_hospital(hid:int, data:HospitalEdit, request:Request):
+ auth(request,['admin']); name=data.name.strip(); code=data.code.strip().upper(); location=data.location.strip()
+ if not name or len(name)>150 or not location or len(location)>150 or not re.fullmatch('[A-Z0-9-]{3,100}',code): raise HTTPException(400,'Enter valid name, location and code (letters, numbers, hyphens)')
+ try:
+  with db() as c:
+   existing=c.execute('SELECT code FROM hospitals WHERE id=?',(hid,)).fetchone()
+   if not existing: raise HTTPException(404,'Hospital not found')
+   c.execute('UPDATE hospitals SET name=?,code=?,location=? WHERE id=?',(name,code,location,hid))
+   audit(c,'admin','Updated hospital details '+str(hid))
+ except psycopg.IntegrityError: raise HTTPException(409,'Hospital code already exists')
+ return {'ok':True}
+@app.post('/api/admin/hospitals/{hid}/password')
+def reset_hospital_password(hid:int,data:HospitalPassword,request:Request):
+ auth(request,['admin'])
+ if len(data.password)<10: raise HTTPException(400,'Password must be at least 10 characters')
+ hashed=pw(data.password)
+ with db() as c:
+  if not c.execute('SELECT 1 FROM hospitals WHERE id=?',(hid,)).fetchone(): raise HTTPException(404,'Hospital not found')
+  c.execute('UPDATE hospitals SET password=? WHERE id=?',(hashed,hid))
+  c.execute("DELETE FROM sessions WHERE role='hospital' AND actor=?",(hid,))
+  audit(c,'admin','Reset hospital password '+str(hid))
+ return {'ok':True}
 @app.post('/api/admin/hospitals/{hid}/toggle')
 def toggle(hid:int,request:Request):
  auth(request,['admin'])
